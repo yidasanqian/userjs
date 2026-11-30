@@ -9,7 +9,7 @@ X/Twitter 用户脚本：一个文件，两套功能。
 
 - 脚本：[x-toolkit.user.js](x-toolkit.user.js)
 - 安装（GitHub raw）：<https://raw.githubusercontent.com/yidasanqian/userjs/main/x-toolkit.user.js>
-- 安装（jsDelivr 镜像，国内直连可用）：<https://cdn.jsdelivr.net/gh/yidasanqian/userjs@main/x-toolkit.user.js>
+- 安装（jsDelivr 镜像，国内直连可用）：<https://cdn.jsdelivr.net/gh/yidasanqian/userjs@6d9864a/x-toolkit.user.js>
 - 支持站点：`https://x.com/*`、`https://twitter.com/*`
 - 环境：Tampermonkey、Violentmonkey 等支持 `GM_getValue` / `GM_setValue` / `unsafeWindow` 的脚本管理器
 
@@ -17,7 +17,7 @@ X/Twitter 用户脚本：一个文件，两套功能。
 
 > 实测 `raw.githubusercontent.com` 在国内直连会被重置（本机需代理才能 200）；`cdn.jsdelivr.net` 直连正常。脚本头部的 `@updateURL` / `@downloadURL` 仍指向 raw，镜像链接仅用于首次安装。
 >
-> 镜像用 **commit SHA 固定**（示例 `@3cc473f`）：raw 的 CDN 缓存约 5 分钟刷新，jsDelivr 的 `@main` 分支缓存可达 12 小时，发版后短时间内拿不到新代码；每次发版把哈希换成新的提交即可立刻生效。上面这条暂用 `@main`，发版后换成新提交的 SHA。
+> 镜像用 **commit SHA 固定**（示例 `@3cc473f`）：raw 的 CDN 缓存约 5 分钟刷新，jsDelivr 的 `@main` 分支缓存可达 12 小时，发版后短时间内拿不到新代码；每次发版把哈希换成新的提交即可立刻生效。
 
 ## 安装
 
