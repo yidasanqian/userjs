@@ -2,7 +2,7 @@
 // @name         X Sidebar Toggle
 // @name:zh-CN   X 侧栏显示隐藏
 // @namespace    https://github.com/yidasanqian/userjs
-// @version      1.5.0
+// @version      1.6.2
 // @description  Show or hide the left navigation menu and the right sidebar on X/Twitter.
 // @description:zh-CN 在 X/Twitter 页面右上角添加按钮，一键显示或隐藏左侧菜单与右侧边栏，让时间线更干净。
 // @author       yidasanqian
@@ -31,6 +31,10 @@
   const MIN_DESKTOP_WIDTH = 900;
   const RESOLVE_MIN_INTERVAL = 400;
   const MAX_WALK_DEPTH = 6;
+  const CONTAINER_MIN_WIDTH = 1000;
+  const PRIMARY_MIN_WIDTH = 420;
+  const PRIMARY_MAX_WIDTH = 760;
+  const COLUMN_MIN_HEIGHT = 200;
 
   const ICONS = {
     sidebar:
@@ -206,10 +210,10 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
     document.head.appendChild(style);
   }
 
-  // 新版 X（x-web 客户端）已经删掉 primaryColumn / sidebarColumn / SearchBox_Search_Input
-  // 这组 testid，只剩下 main 与 aside 的列结构，所以左栏、右栏一律按几何位置在 main 的
-  // 兄弟元素里找：左边缘贴着 main 左侧的是左栏，右边缘贴着 main 右侧的是右栏。
-  // 旧布局若还留着语义化节点，优先采信 testid / header[role="banner"]。
+  // x-web 客户端把主列和右栏一起塞进全宽的 main 里：main 只是布局容器，primaryColumn
+  // 是它的孙节点，sidebarColumn 与 primaryColumn 同级（实测 main 1859px、主列 600px、
+  // 右栏 350px）。老布局里 main 自己就是 600px 主列，两侧栏是它的兄弟。所以先按 testid
+  // 或列宽定主列，再沿主列的祖先逐层找几何贴边的兄弟，两种布局都能走通。
   function isShown(element) {
     if (!element || !element.isConnected) {
       return false;
@@ -223,60 +227,106 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
     return document.querySelector('main[role="main"]') || document.querySelector('main');
   }
 
+  function shownOne(selector, scope) {
+    for (const element of scope.querySelectorAll(selector)) {
+      if (isShown(element)) {
+        return element;
+      }
+    }
+
+    return null;
+  }
+
+  function findPrimary(main) {
+    const primary = shownOne('[data-testid="primaryColumn"]', main);
+    if (primary) {
+      return primary;
+    }
+
+    // main 自己就够窄，说明老布局下它就是主列，不再往下猜。
+    if (main.getBoundingClientRect().width < CONTAINER_MIN_WIDTH) {
+      return main;
+    }
+
+    // 没有 testid 时按列宽猜：main 里第一个 420~760px 宽、够高的可见块就是主列。
+    // 只扫三层，免得每 400ms 重扫整棵 main。
+    for (const element of main.querySelectorAll(':scope > *, :scope > * > *, :scope > * > * > *')) {
+      const rect = element.getBoundingClientRect();
+      if (
+        rect.width >= PRIMARY_MIN_WIDTH &&
+        rect.width <= PRIMARY_MAX_WIDTH &&
+        rect.height >= COLUMN_MIN_HEIGHT &&
+        window.getComputedStyle(element).position !== 'fixed'
+      ) {
+        return element;
+      }
+    }
+
+    return main;
+  }
+
   function findLayout() {
     const main = findMain();
     if (!main || !isShown(main)) {
       return null;
     }
 
-    const mainRect = main.getBoundingClientRect();
-    if (mainRect.width < 160) {
+    if (main.getBoundingClientRect().width < 160) {
       return null;
     }
 
-    let left = null;
-    let right = null;
+    const primary = findPrimary(main);
+    const primaryRect = primary.getBoundingClientRect();
 
-    const banner = document.querySelector('header[role="banner"]');
-    if (banner && isShown(banner) && !banner.contains(main) && banner.getBoundingClientRect().right <= mainRect.left + 2) {
-      left = banner;
+    let left = shownOne('header[role="banner"]', document);
+    if (left && left.contains(main)) {
+      left = null;
     }
 
-    const sidebar = document.querySelector('[data-testid="sidebarColumn"]');
-    if (sidebar && isShown(sidebar) && !sidebar.contains(main) && sidebar.getBoundingClientRect().left >= mainRect.right - 2) {
-      right = sidebar;
+    // 右栏按 testid 直取。x-web 里它就在主列右边、main 内部，
+    // 所以「贴在 main 右侧」这条判据不能再用了。
+    let right = shownOne('[data-testid="sidebarColumn"]', document);
+    if (right && (right.contains(main) || right.contains(primary))) {
+      right = null;
     }
 
     const expand = [];
-    let node = main.parentElement;
+    let node = primary.parentElement;
 
     for (let depth = 0; node && node !== document.body && depth < MAX_WALK_DEPTH; depth += 1) {
       expand.push(node);
 
       const siblings = [...node.children].filter(
         (element) =>
-          element !== main &&
-          !element.contains(main) &&
+          element !== primary &&
+          !element.contains(primary) &&
           isShown(element) &&
           window.getComputedStyle(element).position !== 'fixed',
       );
 
       if (!right) {
-        right = siblings.find((element) => element.getBoundingClientRect().left >= mainRect.right - 2) || null;
+        right = siblings.find((element) => element.getBoundingClientRect().left >= primaryRect.right - 2) || null;
       }
 
       if (!left) {
-        left = siblings.find((element) => element.getBoundingClientRect().right <= mainRect.left + 2) || null;
+        left = siblings.find((element) => element.getBoundingClientRect().right <= primaryRect.left + 2) || null;
       }
 
-      if (left && right) {
+      // 新布局（main 是容器）固定收口在 main：主列外面还套着几层定宽容器，要一路
+      // 放开到 main，主列才会居中。老布局（main 就是主列）要等左右两栏都定位到才
+      // 收口，否则右栏先命中会让循环提前退出，左栏就再也找不到。
+      if (primary === main) {
+        if (left && right) {
+          break;
+        }
+      } else if (node === main) {
         break;
       }
 
       node = node.parentElement;
     }
 
-    return { main, left, right, expand };
+    return { main, primary, left, right, expand };
   }
 
   function mark(element, role) {
@@ -305,21 +355,42 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
   let warnedMissing = false;
 
   function applyRoles(next) {
+    const previous = layout || {};
+    const hiddenNow = document.body.classList.contains(HIDDEN_CLASS);
+
+    // 隐藏态下被隐藏的列量出来是 0×0，重新解析会判成「这一列不存在」并清掉标记，
+    // 右栏于是自己冒出来。解析期间沿用上一次的引用兜住这种情况。
+    const pick = (element, fallback) => {
+      if (element && element.isConnected) {
+        return element;
+      }
+
+      if (hiddenNow && fallback && fallback.isConnected) {
+        return fallback;
+      }
+
+      return null;
+    };
+
+    const left = pick(next.left, previous.left);
+    const right = pick(next.right, previous.right);
+    const primary = pick(next.primary, previous.primary);
+
     const roles = [];
     const assign = (element, role) => {
-      if (element && element.isConnected) {
+      if (element) {
         mark(element, role);
         roles.push(element);
       }
     };
 
-    assign(next.left, 'left');
-    assign(next.right, 'right');
-    assign(next.main, 'primary');
+    assign(left, 'left');
+    assign(right, 'right');
+    assign(primary, 'primary');
 
-    // 只有左右两栏都定位到时才动容器宽度：否则被收紧的轨道会把仍在显示的
-    // 右栏挤到主列下面。
-    if (next.left && next.right) {
+    // 只有「main 是布局容器、主列在它内部」这套新布局才动容器宽度。老布局里两侧栏
+    // 是 grid 轨道，X 在列隐藏后会自己重排居中；再折叠轨道反而把主列压成 1fr 的一条。
+    if (primary && left && right && primary !== next.main) {
       for (const element of next.expand) {
         if (element.isConnected) {
           mark(element, 'expand');
@@ -330,11 +401,17 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
 
     clearStaleRoles(roles);
     layoutRoles = roles;
-    layout = next;
+    layout = { main: next.main, primary, left, right, expand: next.expand };
   }
 
   function layoutComplete() {
-    return Boolean(layout && layout.left && layout.right && layoutRoles.length && layoutRoles.every((element) => element.isConnected));
+    return Boolean(
+      layout &&
+        layout.primary &&
+        layout.right &&
+        layoutRoles.length &&
+        layoutRoles.every((element) => element.isConnected),
+    );
   }
 
   // 隐藏中的列量出来是 0x0，直接解析会把 left/right 判成不存在并清掉标记，
@@ -499,7 +576,8 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
 
   function debug() {
     const main = findMain();
-    const next = findLayout();
+    // 隐藏态下被隐藏的列是 0×0，量不到几何，先临时放开再解析。
+    const next = measureVisible(findLayout);
     const describe = (element) => {
       if (!element) {
         return null;
@@ -519,6 +597,7 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
       hidden: readHiddenState(),
       viewportWidth: window.innerWidth,
       main: describe(main),
+      primary: describe(next && next.primary),
       left: describe(next && next.left),
       right: describe(next && next.right),
       expandDepth: next ? next.expand.length : 0,
