@@ -9,7 +9,7 @@ X/Twitter 用户脚本：一个文件，两套功能。
 
 - 脚本：[x-toolkit.user.js](x-toolkit.user.js)
 - 安装（GitHub raw）：<https://raw.githubusercontent.com/yidasanqian/userjs/main/x-toolkit.user.js>
-- 安装（jsDelivr 镜像，国内直连可用）：<https://cdn.jsdelivr.net/gh/yidasanqian/userjs@6d9864a/x-toolkit.user.js>
+- 安装（jsDelivr 镜像，国内直连可用）：<https://cdn.jsdelivr.net/gh/yidasanqian/userjs@0d02d04/x-toolkit.user.js>
 - 支持站点：`https://x.com/*`、`https://twitter.com/*`
 - 环境：Tampermonkey、Violentmonkey 等支持 `GM_getValue` / `GM_setValue` / `unsafeWindow` 的脚本管理器
 
