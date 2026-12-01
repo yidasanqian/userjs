@@ -2,7 +2,7 @@
 // @name         X Toolkit
 // @name:zh-CN   X 工具箱
 // @namespace    https://github.com/yidasanqian/userjs
-// @version      1.7.0
+// @version      1.8.1
 // @description  Hide the sidebar on X/Twitter and preview a post's replies in a lightbox.
 // @description:zh-CN 在 X/Twitter 上一键隐藏左侧菜单与右侧边栏，并在推文操作栏里预览评论列表。
 // @author       yidasanqian
@@ -855,6 +855,22 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
     PAGE.fetch = patched;
   }
 
+  // X 的导航预取挂在 pointerdown / mousedown 上，article 的点击则走 React root
+  // 的冒泡代理。光标落在气泡按钮里时先一步把事件吃掉，否则点「预览评论」会
+  // 顺带打开推文详情页，浮层就被压在新页面后面了。
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+    document.addEventListener(
+      type,
+      (event) => {
+        const target = event.target;
+        if (target instanceof Element && target.closest(`[${BUTTON_ATTR}]`)) {
+          event.stopImmediatePropagation();
+        }
+      },
+      true,
+    );
+  }
+
   /* -------------------------------- 请求构造 -------------------------------- */
 
   // 首屏 HTML 里嵌了 X 自己算出来的 feature 默认值，能读到就用它；
@@ -1114,7 +1130,11 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
     const legacy = tweet.legacy || {};
     const core = tweet.core || {};
     const user = (core.user_results && core.user_results.result) || {};
+    // 2026-12 实测：用户字段又回到 user.legacy（name / screen_name /
+    // profile_image_url_https），user.core 为 null；只读 core 会让每条评论
+    // 都渲染成「未知用户」、头像空白。两套都认。
     const userCore = user.core || {};
+    const userLegacy = user.legacy || {};
 
     const noteText =
       tweet.note_tweet &&
@@ -1138,12 +1158,14 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
     }
 
     const avatar =
-      (user.avatar && user.avatar.image_url) || legacy.user?.profile_image_url_https || '';
+      (user.avatar && user.avatar.image_url) ||
+      userLegacy.profile_image_url_https ||
+      '';
 
     return {
       id: tweet.rest_id || legacy.id_str || '',
-      name: userCore.name || legacy.user?.name || '',
-      screenName: userCore.screen_name || legacy.user?.screen_name || '',
+      name: userCore.name || userLegacy.name || '',
+      screenName: userCore.screen_name || userLegacy.screen_name || '',
       avatar: avatar ? avatar.replace(/_normal(\.[a-z]+)$/i, '_x96$1') : '',
       text: text.replace(/\s+$/, ''),
       createdAt: legacy.created_at || '',
@@ -1323,6 +1345,13 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
       shell: /id="react-root"/.test(html) && html.length < 40000,
     };
 
+    // 2026-12 实测：带 accept: text/html 的详情页 document 只是 SPA 空壳
+    // （318 KB 里 0 个 article、0 个 tweet_results），SSR 根本不渲染回复。
+    // 这条通道拿不到东西，直接跳过，别再白下载一遍。
+    if (!articles.length) {
+      throw new XcpError('详情页是 SPA 空壳，没有可解析的回复');
+    }
+
     if (!tweets.length) {
       throw new XcpError(
         `详情页里没解析到回复（页面 ${html.length} 字节、${articles.length} 个 article）`,
@@ -1477,27 +1506,32 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
   }
 
   async function requestPage(source, cursor) {
-    let lastError = null;
+    let detailError = null;
 
     try {
       const payload = await requestDetail(source.id, cursor);
       return parseDetail(payload, source.id);
     } catch (error) {
-      lastError = error;
+      detailError = error;
     }
 
     // 分页没有回退可言：后两条通道都给不出 cursor。
     if (cursor || !source.screenName) {
-      throw lastError;
+      throw detailError;
     }
 
     try {
       return await requestThreadFromHtml(source.screenName, source.id);
-    } catch (error) {
-      lastError = error;
+    } catch (_) {
+      // 详情页是 SPA 空壳，这条通道不存在了；错误合并进最后一条提示，
+      // 不覆盖接口通道的原始原因。
     }
 
-    return requestThreadFromWindow(source);
+    try {
+      return await requestThreadFromWindow(source);
+    } catch (error) {
+      throw new XcpError(`${error.message}；接口通道：${detailError.message}`, error.status);
+    }
   }
 
   /* -------------------------------- 文本格式化 -------------------------------- */
@@ -1597,7 +1631,15 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
 #${OVERLAY_ID} {
   position: fixed;
   inset: 0;
-  z-index: 2147483600;
+  /* popover 的 UA 默认样式（margin:auto / border / fit-content）要全部压掉 */
+  margin: 0;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  z-index: 2147483647;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1696,6 +1738,21 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
   padding: 12px 16px;
   border-bottom: 1px solid rgba(15, 20, 25, 0.1);
   background: rgba(15, 20, 25, 0.03);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+#${OVERLAY_ID} .xcp-source:hover {
+  background: rgba(15, 20, 25, 0.06);
+}
+
+#${OVERLAY_ID} .xcp-source:focus-visible {
+  outline: 2px solid rgb(29, 155, 240);
+  outline-offset: -2px;
+}
+
+#${OVERLAY_ID} .xcp-dialog[data-theme="dark"] .xcp-source:hover {
+  background: rgba(255, 255, 255, 0.07);
 }
 
 #${OVERLAY_ID} .xcp-dialog[data-theme="dark"] .xcp-source {
@@ -1749,6 +1806,40 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
   gap: 10px;
   padding: 12px 16px;
   border-top: 1px solid rgba(15, 20, 25, 0.07);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+#${OVERLAY_ID} .xcp-item:hover {
+  background: rgba(15, 20, 25, 0.03);
+}
+
+#${OVERLAY_ID} .xcp-item:focus-visible {
+  outline: 2px solid rgb(29, 155, 240);
+  outline-offset: -2px;
+}
+
+#${OVERLAY_ID} .xcp-reply {
+  margin-left: auto;
+  padding: 3px 12px;
+  border: 1px solid rgba(29, 155, 240, 0.5);
+  border-radius: 999px;
+  background: transparent;
+  color: rgb(29, 155, 240);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+#${OVERLAY_ID} .xcp-reply:hover {
+  background: rgba(29, 155, 240, 0.1);
+}
+
+#${OVERLAY_ID} .xcp-dialog[data-theme="dark"] .xcp-reply {
+  border-color: rgba(29, 155, 240, 0.6);
+  color: rgb(29, 155, 240);
 }
 
 #${OVERLAY_ID} .xcp-item:first-child {
@@ -1900,6 +1991,17 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
   let pageOverflow = null;
 
   function closePreview() {
+    if (session && session.root) {
+      // popover 打开时元素在 top layer，撤掉之前先收层，不然会留一层空壳挡住页面。
+      try {
+        if (session.root.matches(':popover-open')) {
+          session.root.hidePopover();
+        }
+      } catch (_) {
+        /* 不支持 popover 的浏览器直接移除即可 */
+      }
+    }
+
     if (session && session.root && session.root.parentNode) {
       session.root.parentNode.removeChild(session.root);
     }
@@ -1921,6 +2023,10 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
 
     const root = node('div');
     root.id = OVERLAY_ID;
+    // X 的模态用 z-index: 2147483647，普通 fixed 层会被压在下面 ——
+    // 表现为「接口通了、数据也拿到了，但屏幕上什么都看不到」。
+    // popover 直接进 top layer，任何 z-index 都盖不住。
+    root.setAttribute('popover', 'manual');
     root.addEventListener('mousedown', (event) => {
       if (event.target === root) {
         closePreview();
@@ -1942,6 +2048,19 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
     head.append(title, count, close);
 
     const quote = node('div', 'xcp-source');
+
+    if (statusUrl(source)) {
+      quote.tabIndex = 0;
+      quote.setAttribute('role', 'link');
+      quote.title = '在 X 打开原推文';
+      quote.addEventListener('click', () => openStatus(source, false));
+      quote.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          openStatus(source, false);
+        }
+      });
+    }
     const quoteBody = node('div', 'xcp-source-body');
     const quoteName = node('span', 'xcp-source-name', source.name || '');
     const quoteHandle = node('span', 'xcp-source-handle', source.screenName ? `@${source.screenName}` : '');
@@ -1968,6 +2087,16 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
     }
     document.documentElement.style.overflow = 'hidden';
     document.body.appendChild(root);
+
+    try {
+      if (typeof root.showPopover === 'function') {
+        root.showPopover();
+      }
+    } catch (_) {
+      // showPopover 失败时元素会卡在 UA 的 display:none 上，必须摘掉属性退回普通层，
+      // 否则浮层在 DOM 里但不显示 —— 和「接口通了却看不到评论」是同一个症状。
+      root.removeAttribute('popover');
+    }
 
     session = {
       root,
@@ -2009,8 +2138,129 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
     target.append(node('div', 'xcp-note', message));
   }
 
+  // 浮层只做预览，交互全部交回 X：整行点开就是该条评论的详情页（回复、点赞、
+  // 展开楼层都在那边），「回复」按钮走官方 intent 直接进 composer。
+  // 别指望 iframe —— X 的 document 带 x-frame-options: DENY，连同源都嵌不了。
+  function statusUrl(item) {
+    if (!item || !item.screenName || !item.id) {
+      return '';
+    }
+
+    return `https://x.com/${item.screenName}/status/${item.id}`;
+  }
+
+  // 该推文还在当前页面 DOM 里时，直接点它自己的链接 / 回复按钮 —— X 会用 SPA
+  // 就地弹详情页和回复框，不整页刷新、也不开新标签页，等于「复用 X 的评论页」。
+  // 只有接口里带出来、页面上没有对应 article 的评论才退回跳转。
+  function articleOf(id) {
+    for (const article of document.querySelectorAll('article')) {
+      const link = statusLinkOf(article);
+      const match = link && STATUS_HREF.exec(link.getAttribute('href') || '');
+      if (match && match[2] === String(id)) {
+        return article;
+      }
+    }
+
+    return null;
+  }
+
+  function nativeReplyButton(article) {
+    const direct = article.querySelector('[data-testid="reply"]');
+    if (direct) {
+      return direct;
+    }
+
+    const group = actionGroupOf(article);
+    if (!group) {
+      return null;
+    }
+
+    // 新版操作栏五格固定顺序：回复 / 转帖 / 点赞 / 浏览量 / 书签+分享，第一格就是回复。
+    for (const cell of group.children) {
+      const button = cell.matches('[role="button"], button')
+        ? cell
+        : cell.querySelector('[role="button"], button');
+      if (button) {
+        return button;
+      }
+    }
+
+    return null;
+  }
+
+  function openStatus(item, newTab) {
+    const url = statusUrl(item);
+    if (!url) {
+      return;
+    }
+
+    if (newTab) {
+      PAGE.open(url, '_blank', 'noopener');
+      return;
+    }
+
+    const article = articleOf(item.id);
+    const link = article && statusLinkOf(article);
+    if (link) {
+      closePreview();
+      link.click();
+      return;
+    }
+
+    closePreview();
+
+    // 页面上没有对应的 article（评论来自接口）时直接弹窗，不在当前页跳走 ——
+    // 用户正停在时间线上，整页导航会把位置和浮层一起丢掉。
+    PAGE.open(url, '_blank', 'noopener');
+  }
+
+  function replyTo(item) {
+    if (!item || !item.id) {
+      return;
+    }
+
+    const article = articleOf(item.id);
+    const button = article && nativeReplyButton(article);
+    if (button) {
+      closePreview();
+      button.click();
+      return;
+    }
+
+    // 评论来自接口、页面上没有对应 article 时，退回官方 composer。
+    PAGE.open(
+      `https://x.com/intent/post?in_reply_to=${encodeURIComponent(item.id)}`,
+      '_blank',
+      'noopener',
+    );
+  }
+
   function renderTweet(item) {
     const row = node('div', 'xcp-item');
+    const canOpen = Boolean(statusUrl(item));
+
+    if (canOpen) {
+      row.tabIndex = 0;
+      row.setAttribute('role', 'link');
+      row.title = '在 X 打开这条评论';
+      row.addEventListener('click', (event) => {
+        if (event.target.closest('.xcp-reply')) {
+          return;
+        }
+        // 用户正在选文本复制时不要把人带走
+        const selected = String((PAGE.getSelection && PAGE.getSelection()) || '');
+        if (selected) {
+          return;
+        }
+        openStatus(item, event.ctrlKey || event.metaKey);
+      });
+      row.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          openStatus(item, event.ctrlKey || event.metaKey);
+        }
+      });
+    }
 
     if (item.avatar) {
       const avatar = node('img', 'xcp-avatar');
@@ -2040,6 +2290,18 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
       node('span', null, `回复 ${formatCount(item.replies)}`),
       node('span', null, `喜欢 ${formatCount(item.likes)}`),
     );
+
+    if (item.id) {
+      const reply = node('button', 'xcp-reply', '回复');
+      reply.type = 'button';
+      reply.title = '在 X 回复这条评论';
+      reply.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        replyTo(item);
+      });
+      stats.append(reply);
+    }
 
     body.append(stats);
     row.append(body);
@@ -2232,6 +2494,55 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
     return current && current.parentElement === group ? current : null;
   }
 
+  // 预览窗口：直接开一个窄窗口加载 X 自己的详情页。窗口不是 iframe，不受
+  // x-frame-options: DENY 限制；回复、点赞、展开楼层全由 X 原生渲染。
+  // 窗口名与 requestThreadFromWindow 的 POPUP_NAME 刻意不同，否则那个回传
+  // 采集器会在窗口里触发并把它自动关掉。
+  const THREAD_VIEW_NAME = 'xcp-thread-view';
+  const THREAD_VIEW_WIDTH = 560;
+  const THREAD_VIEW_HEIGHT = 760;
+
+  function openThreadWindow(source) {
+    if (!source || !source.id || !source.screenName) {
+      return false;
+    }
+
+    const url = `https://x.com/${source.screenName}/status/${source.id}`;
+    const screen = PAGE.screen || {};
+    const availWidth = Number(screen.availWidth || screen.width) || THREAD_VIEW_WIDTH + 32;
+    const availHeight = Number(screen.availHeight || screen.height) || THREAD_VIEW_HEIGHT + 32;
+    // 多屏时 availLeft / availTop 是当前窗口所在那块屏的原点，Chrome/Edge 都给
+    const availLeft = Number.isFinite(screen.availLeft) ? screen.availLeft : 0;
+    const availTop = Number.isFinite(screen.availTop) ? screen.availTop : 0;
+
+    // 贴屏幕右缘，右边留 16px 间隙，垂直居中；屏幕不够高时先压高度，留上下边距。
+    const height = Math.max(480, Math.min(THREAD_VIEW_HEIGHT, availHeight - 80));
+    const left = Math.max(availLeft, Math.round(availLeft + availWidth - THREAD_VIEW_WIDTH - 16));
+    const top = Math.max(availTop, Math.round(availTop + (availHeight - height) / 2));
+    const features = `width=${THREAD_VIEW_WIDTH},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`;
+
+    let popup = null;
+    try {
+      popup = PAGE.open(url, THREAD_VIEW_NAME, features);
+    } catch (_) {
+      popup = null;
+    }
+
+    if (!popup) {
+      // 弹窗被拦时退回新标签页，至少还能看
+      PAGE.open(url, '_blank', 'noopener');
+      return false;
+    }
+
+    try {
+      popup.focus();
+    } catch (_) {
+      /* 有些环境不让 focus，不影响加载 */
+    }
+
+    return true;
+  }
+
   const pending = new Set();
   let flushScheduled = false;
 
@@ -2289,8 +2600,7 @@ body.${HIDDEN_CLASS} [${ROLE_ATTR}="right"] {
         return;
       }
 
-      buildShell(source);
-      loadMore();
+      openThreadWindow(source);
     });
 
     host.append(button);

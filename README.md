@@ -47,35 +47,40 @@ X/Twitter 用户脚本：一个文件，两套功能。
 
 ## 功能二：评论预览
 
-点推文操作栏里的气泡图标，浮层里直接看这条推文的回复列表，不离开当前时间线。
+点推文操作栏里的气泡图标，弹一个 560×760 的窄窗口，里面是**这条推文在 X 上的详情页本身**。
 
-- 浮层顶部是原推文摘要（作者、@handle、两行正文），下面按「相关性」列回复：头像、显示名、@handle、时间、正文、回复数/喜欢数。
-- 列表滚到底自动加载下一页；没有下一页时底部显示「没有更多评论了」。
-- `Esc`、右上角关闭按钮、点浮层外侧都能关闭；打开期间页面不跟着滚。
-- 深色/浅色浮层跟着页面背景色走。
-- 依赖登录态：评论来自 X 网页端自己的 GraphQL 接口，未登录时读不到。
+- 窗口不是 iframe：X 的 document 带 `x-frame-options: DENY`，连 x.com 同源页面都嵌不了，而独立窗口不受这个限制。回复、点赞、展开楼层、继续加载全都是 X 的原生能力，脚本不重造任何互动控件。
+- 窗口名固定 `xcp-thread-view`，重复点击复用同一个窗口并导航到新推文，不会越点越多。被弹窗拦截时自动退回新标签页打开。
+- 位置贴屏幕**右缘**：右边留 16px 间隙、垂直居中；宽度固定 560，高度取 `760` 与「可用高度 − 80」的较小值（不低于 480），矮屏不会超出。多屏时按当前窗口所在那块屏幕定位（`screen.availLeft` / `availTop`）。窗口可自由缩放和移动。
+- 1.8.0 之前的那套自绘浮层不再是按钮入口，代码仍保留在 `__xCommentPreview.open('<tweetId>')` 里，需要时可在控制台直接调；气泡按钮不走它。
+- 依赖登录态：窗口加载的是 X 自己的页面，未登录会看到登录墙。
 - 控制台 `__xCommentPreview.debug()` 查看当前生效的 queryId、已注入按钮数、是否正在预览。
+- 下面这些（滚到底加载下一页、`Esc` 关闭、深色跟随）属于浮层 API 自身的行为，气泡按钮已经不走这条路。
 
 ### 工作原理
 
+- **按钮直通窗口**：气泡图标只做一件事 —— 从所在 `article` 里读出 `/user/status/<id>`，然后 `window.open('/{handle}/status/{id}', 'xcp-thread-view', …)`。读不到 status 链接就静默不动作。
+- 以下 GraphQL 部分只服务浮层 API（`__xCommentPreview.open()`），气泡按钮不经过它。
 - 首选数据源：`/i/api/graphql/<queryId>/TweetDetail`，和网页端点「评论」进详情页发的是同一个请求；脚本自己拼 `ct0` + bearer。
 - `queryId` 和 `featureSwitches` 每次前端发版都会变。脚本在 `document-start` 包了一层 `fetch`，只观察不改写：只要页面自己发出过 `TweetDetail`（打开任意推文详情、点一次评论图标即可），就把整条请求的参数抄进 `localStorage`（`xcp_learn_v1`，7 天过期），后续预览直接用这套实况参数。
 - 从没学到过参数时，用内置兜底 queryId + 从首屏 HTML 里解析出的 feature 默认值发一次请求。
 - 服务端 400 时会把缺失的开关名写在错误消息里（`The following features cannot be null: ...`），脚本按名字补成 `true` 再重试，最多 4 轮；这条路径给「开关清单又变了」兜底。404 视为 queryId 过期：清掉学习缓存、退回兜底值再试一次。
-- **回退通道一**：GraphQL 报 403/404（实测会被 Cloudflare 或 Service Worker 拦下）时，改抓同源的 `/{handle}/status/{id}` —— 详情页的 SSR 响应里带回复（实测 334 KB、7 个 `article`，链接与正文都在），用和实时 DOM 同一套选择器解析。
+- **回退通道一（2026-12 复核：已失效）**：GraphQL 报 403/404 时改抓同源的 `/{handle}/status/{id}`。2026-12 抓 HAR 复核，这份 document 只是 SPA 外壳 —— 318 KB 里 `<article>` 数量 **0**，也没有 `tweet_results`，SSR 根本不再渲染回复。脚本保留这段选择器逻辑，但会直接判「空壳」跳过，不再白下载 300 KB。
 - **回退通道二**：上面两步都空手时，临时开一个详情页窗口（`window.open`，点击手势内调用不会被拦），让它把页面真正渲染出来，从渲染后的 DOM 读回复再 `postMessage` 回主窗口，窗口随即关闭。这是唯一不依赖接口、又拿得到客户端渲染结果的路径。
 
 ### 已知限制
 
-- 兜底 queryId 采自 2026-01 的网页端。如果它已经过期、而脚本又还没学到实况参数，第一次点预览会先走 HTML 回退，一般仍能出结果。
-- 回退通道没有 `cursor`，只能给详情页那一批回复（实测首屏 7 个 `article` 里 1 条主贴、若干回复），翻不了页。
+- 兜底 queryId 采自 2026-01 的网页端；2026-12 复核时线上仍是 `_8aYOgEDz35BrBcBal1-_w`，兜底值配合首屏 HTML 的 feature 覆盖可以直接拿到 200 和完整评论列表。
+- 浮层用 `popover="manual"` 进 top layer。X 的模态自己吃 `z-index: 2147483647`，普通 `position: fixed` 层会被压在下面，表现为「请求发了、数据也有了，屏幕上却什么都没有」。`showPopover()` 失败时会摘掉 `popover` 属性退回普通层。
+- 回退通道没有 `cursor`，翻不了页；通道一在 2026-12 之后已是空壳，实际只剩「临时窗口」一条。
 - 回退通道二会在点击后闪一个 560×760 的窗口，1~2 秒后自动关闭；如果浏览器拦弹窗，会直接报错。
 - 失败时 `__xCommentPreview.debug().lastTrace` 会给出上一轮抓取的 `status` / `htmlLength` / `articles` / `shell` / `challenge`，用来区分「页面是空壳」「被挑战页顶掉」还是「选择器没匹配上」。
 - 只列一级回复（`conversationthread-*` 模块里的条目会平铺展开），不做楼层折叠，也不显示「回复的回复」的完整树。
 - 推广推文、被删除或受限的推文可能返回空列表；脚本会给出提示而不是空白浮层。
 - 界面文案固定中文，未做 i18n。
 - 2026-11 实测：x.com 的 DOM 已换成 Tailwind 版本，`data-testid` 基本清空。脚本两套结构同时认 —— 新版靠 `article` + `/analytics` 链接定位操作栏、`[lang]` 读正文；旧版靠 `testid` 兜底。X 再改版时先看 `__xCommentPreview.debug()`。
-- 验证范围：DOM 注入位置、列表解析（含 `TimelineTimelineModule` 嵌套与 `TweetWithVisibilityResults` 包装）、t.co 替换、跨页去重、参数学习、400 自愈、403→HTML 回退、HTML 空手→预览窗口回传，均在 jsdom 用构造响应跑过；浮层在 Chrome headless 下浅色/深色各截过一张。真机（登录态、2026-11）实测了三件事：一是新版 DOM 结构（`article` + `role=group` 五格 + `/analytics` 链接）；二是自建 GraphQL 请求被拒（403 空 body）；三是详情页的两条数据路径 —— `fetch` 到的 SSR HTML 有 334 KB / 7 个 `article`，整页渲染后的 DOM 有 12 个 `article`，用脚本同款选择器能解析出 id、显示名、正文。**尚未在真机跑通从点击到列表渲染的完整链路**。
+- 2026-12 HAR 复核（推文 `2127299945359388897`）：脚本自建的 TweetDetail 返回 **200**、解压 96 KB、可解析出 17 条评论，请求头 `x-twitter-client-language: zh` 与 32 个 feature 开关可确认请求出自脚本而非页面；同期用户字段从 `user.core` 退回到 `user.legacy`（`name` / `screen_name` / `profile_image_url_https`），只读 `core` 会让每条评论渲染成「未知用户」。两套结构现在都认。
+- 验证范围：DOM 注入位置、列表解析（含 `TimelineTimelineModule` 嵌套与 `TweetWithVisibilityResults` 包装）、t.co 替换、跨页去重、参数学习、400 自愈、403→HTML 回退、HTML 空手→预览窗口回传，均在 jsdom 用构造响应跑过；浮层在 Chrome headless 下浅色/深色各截过一张。真机（登录态、2026-11）实测了三件事：一是新版 DOM 结构（`article` + `role=group` 五格 + `/analytics` 链接）；二是自建 GraphQL 请求被拒（403 空 body）；三是详情页的两条数据路径 —— `fetch` 到的 SSR HTML 有 334 KB / 7 个 `article`，整页渲染后的 DOM 有 12 个 `article`，用脚本同款选择器能解析出 id、显示名、正文。**真机点击到列表渲染的完整链路仍未复测**；2026-12 的 HAR 只证明了接口与解析两段（见上一条）。1.7.2 起在 jsdom 里用真实 HAR 响应跑了端到端：`open()` → 单条 GraphQL 请求 → 17 条渲染（名字/handle/头像齐全、「未知用户」0 次）→ 点整行关浮层并导航 → 点「回复」打开 `intent/post?in_reply_to=`。popover 与真实手势拦截只能在真浏览器验证。
 
 ## 发版
 
